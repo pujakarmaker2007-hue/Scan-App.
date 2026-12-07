@@ -1,0 +1,624 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Plus,
+  Trash2,
+  AlignLeft,
+} from 'lucide-react';
+import type { BlockType, DocumentBlock, ScannedDocument } from '../types/document';
+import {
+  blocksToMarkdown,
+  computeDocumentStats,
+  createBlockId,
+  markdownToBlocks,
+} from '../utils/documentExport';
+
+interface AutoTextareaProps {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  className?: string;
+  ariaLabel?: string;
+}
+
+const AutoTextarea: React.FC<AutoTextareaProps> = ({
+  value,
+  onChange,
+  placeholder,
+  className = '',
+  ariaLabel,
+}) => {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = '0px';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [value]);
+
+  useEffect(() => {
+    const handleResize = () => {
+      const el = ref.current;
+      if (!el) return;
+      el.style.height = '0px';
+      el.style.height = `${el.scrollHeight}px`;
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+      className={`w-full bg-transparent border-0 outline-none resize-none overflow-hidden focus:ring-0 p-0 ${className}`}
+    />
+  );
+};
+
+interface TypesetDocumentCanvasProps {
+  document: ScannedDocument;
+  viewMode: 'split' | 'typeset' | 'markdown';
+  onUpdateDocument: (updater: (prev: ScannedDocument) => ScannedDocument) => void;
+}
+
+const BLOCK_TYPE_LABELS: Record<BlockType, string> = {
+  heading1: 'H1',
+  heading2: 'H2',
+  heading3: 'H3',
+  paragraph: 'Body',
+  blockquote: 'Quote',
+  list: 'Bullets',
+  orderedList: 'Numbered',
+  table: 'Table',
+  code: 'Code',
+  footnote: 'Note',
+  divider: 'Divider',
+};
+
+export const TypesetDocumentCanvas: React.FC<TypesetDocumentCanvasProps> = ({
+  document,
+  viewMode,
+  onUpdateDocument,
+}) => {
+  const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
+  const [markdownDraft, setMarkdownDraft] = useState(() => blocksToMarkdown(document));
+  const [markdownDirty, setMarkdownDirty] = useState(false);
+
+  useEffect(() => {
+    if (!markdownDirty) {
+      setMarkdownDraft(blocksToMarkdown(document));
+    }
+  }, [document, markdownDirty]);
+
+  const stats = computeDocumentStats(document);
+
+  const fontClass =
+    document.typography === 'serif'
+      ? 'font-serif'
+      : document.typography === 'mono'
+        ? 'font-mono'
+        : 'font-sans';
+
+  const updateBlock = (id: string, patch: Partial<DocumentBlock>) => {
+    onUpdateDocument((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      blocks: prev.blocks.map((b) => (b.id === id ? { ...b, ...patch } : b)),
+    }));
+  };
+
+  const changeBlockType = (id: string, newType: BlockType) => {
+    onUpdateDocument((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      blocks: prev.blocks.map((b) => {
+        if (b.id !== id) return b;
+        if (newType === 'list' || newType === 'orderedList') {
+          const items =
+            b.items && b.items.length > 0
+              ? b.items
+              : b.content
+                ? b.content.split('\n').filter(Boolean)
+                : [''];
+          return { ...b, type: newType, items, content: '' };
+        }
+        if (newType === 'table') {
+          return {
+            ...b,
+            type: 'table',
+            content: '',
+            headers: b.headers && b.headers.length > 0 ? b.headers : ['Column 1', 'Column 2'],
+            rows: b.rows && b.rows.length > 0 ? b.rows : [['', '']],
+          };
+        }
+        if (newType === 'divider') {
+          return { ...b, type: 'divider', content: '' };
+        }
+        const mergedContent =
+          b.content || (b.items ? b.items.join('\n') : '');
+        return { ...b, type: newType, content: mergedContent };
+      }),
+    }));
+  };
+
+  const moveBlock = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= document.blocks.length) return;
+    onUpdateDocument((prev) => {
+      const next = [...prev.blocks];
+      const [item] = next.splice(index, 1);
+      next.splice(target, 0, item);
+      return { ...prev, updatedAt: Date.now(), blocks: next };
+    });
+  };
+
+  const insertBlockAfter = (index: number) => {
+    const newBlock: DocumentBlock = {
+      id: createBlockId(),
+      type: 'paragraph',
+      content: '',
+    };
+    onUpdateDocument((prev) => {
+      const next = [...prev.blocks];
+      next.splice(index + 1, 0, newBlock);
+      return { ...prev, updatedAt: Date.now(), blocks: next };
+    });
+    setFocusedBlockId(newBlock.id);
+  };
+
+  const deleteBlock = (id: string) => {
+    onUpdateDocument((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      blocks: prev.blocks.filter((b) => b.id !== id),
+    }));
+  };
+
+  const commitMarkdownChanges = (nextRaw: string) => {
+    const parsed = markdownToBlocks(nextRaw);
+    onUpdateDocument((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      title: parsed.title,
+      subtitle: parsed.subtitle,
+      blocks: parsed.blocks,
+    }));
+    setMarkdownDirty(false);
+  };
+
+  if (viewMode === 'markdown') {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col h-full">
+        <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs text-slate-600">
+            <AlignLeft className="w-3.5 h-3.5 text-slate-500" />
+            <span className="font-medium text-slate-800">Editable Markdown Source</span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">{stats.words} words</span>
+          </div>
+          {markdownDirty && (
+            <button
+              type="button"
+              onClick={() => commitMarkdownChanges(markdownDraft)}
+              className="px-3 py-1 text-xs font-medium bg-blue-700 text-white rounded-md hover:bg-blue-800 transition-colors whitespace-nowrap"
+            >
+              Apply to Typeset View
+            </button>
+          )}
+        </div>
+        <textarea
+          value={markdownDraft}
+          onChange={(e) => {
+            setMarkdownDraft(e.target.value);
+            setMarkdownDirty(true);
+          }}
+          onBlur={() => {
+            if (markdownDirty) {
+              commitMarkdownChanges(markdownDraft);
+            }
+          }}
+          spellCheck={false}
+          className="flex-1 w-full p-6 md:p-8 font-mono text-sm leading-relaxed text-slate-800 bg-white border-0 outline-none resize-none min-h-[560px]"
+          aria-label="Markdown document source"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="print-sheet bg-white border border-slate-200 rounded-xl px-7 py-9 sm:px-12 sm:py-12 md:px-16 md:py-14 max-w-[820px] mx-auto w-full">
+      {/* Document Header */}
+      <header className={`pb-7 mb-8 border-b border-slate-200 ${fontClass}`}>
+        <div className="no-print flex flex-wrap items-center gap-2 text-xs text-slate-500 mb-4 font-sans">
+          <input
+            type="text"
+            value={document.documentCategory}
+            onChange={(e) =>
+              onUpdateDocument((prev) => ({
+                ...prev,
+                updatedAt: Date.now(),
+                documentCategory: e.target.value,
+              }))
+            }
+            className="bg-transparent border-0 outline-none p-0 text-xs font-medium text-slate-700 w-36 focus:ring-0"
+            aria-label="Document category"
+          />
+          <span aria-hidden="true">·</span>
+          <span>{document.language || 'English'}</span>
+          <span aria-hidden="true">·</span>
+          <span className="tabular-nums">{stats.words.toLocaleString()} words</span>
+          <span aria-hidden="true">·</span>
+          <span className="tabular-nums">{stats.readingMinutes} min read</span>
+          {stats.tables > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">
+                {stats.tables} {stats.tables === 1 ? 'table' : 'tables'}
+              </span>
+            </>
+          )}
+        </div>
+
+        <AutoTextarea
+          value={document.title}
+          onChange={(title) =>
+            onUpdateDocument((prev) => ({ ...prev, updatedAt: Date.now(), title }))
+          }
+          placeholder="Document Title"
+          ariaLabel="Document title"
+          className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 leading-tight mb-2"
+        />
+
+        {(document.subtitle || focusedBlockId === 'header') && (
+          <AutoTextarea
+            value={document.subtitle}
+            onChange={(subtitle) =>
+              onUpdateDocument((prev) => ({ ...prev, updatedAt: Date.now(), subtitle }))
+            }
+            placeholder="Subtitle, author, or reference line"
+            ariaLabel="Document subtitle"
+            className="text-sm sm:text-base text-slate-600 leading-relaxed"
+          />
+        )}
+      </header>
+
+      {/* Editable Typeset Blocks */}
+      <div className={`space-y-4 ${fontClass}`}>
+        {document.blocks.length === 0 ? (
+          <div className="py-12 text-center border border-dashed border-slate-200 rounded-lg font-sans">
+            <p className="text-sm text-slate-500 mb-3">This document has no content blocks yet.</p>
+            <button
+              type="button"
+              onClick={() => insertBlockAfter(-1)}
+              className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 transition-colors"
+            >
+              Add Paragraph
+            </button>
+          </div>
+        ) : (
+          document.blocks.map((block, index) => {
+            const isFocused = focusedBlockId === block.id;
+
+            return (
+              <div
+                key={block.id}
+                onFocusCapture={() => setFocusedBlockId(block.id)}
+                className={`group relative rounded-lg transition-colors -mx-3 px-3 py-1.5 ${
+                  isFocused
+                    ? 'bg-slate-50/70 ring-1 ring-blue-600/20'
+                    : 'hover:bg-slate-50/40'
+                }`}
+              >
+                {/* Inline Block Controls */}
+                <div
+                  className={`no-print flex items-center gap-1 mb-1.5 font-sans transition-opacity duration-150 ${
+                    isFocused ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                  }`}
+                >
+                  <select
+                    value={block.type}
+                    onChange={(e) => changeBlockType(block.id, e.target.value as BlockType)}
+                    aria-label="Block format"
+                    className="text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded px-1.5 py-0.5 outline-none focus:border-blue-600"
+                  >
+                    {(Object.keys(BLOCK_TYPE_LABELS) as BlockType[]).map((typeKey) => (
+                      <option key={typeKey} value={typeKey}>
+                        {BLOCK_TYPE_LABELS[typeKey]}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    disabled={index === 0}
+                    onClick={() => moveBlock(index, -1)}
+                    className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 rounded"
+                    aria-label="Move block up"
+                  >
+                    <ArrowUp className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={index === document.blocks.length - 1}
+                    onClick={() => moveBlock(index, 1)}
+                    className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 rounded"
+                    aria-label="Move block down"
+                  >
+                    <ArrowDown className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => insertBlockAfter(index)}
+                    className="p-1 text-slate-400 hover:text-blue-700 rounded"
+                    aria-label="Insert block below"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteBlock(block.id)}
+                    className="p-1 text-slate-400 hover:text-red-600 rounded"
+                    aria-label="Delete block"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+
+                {/* Block Content Renderers */}
+                {block.type === 'heading1' && (
+                  <AutoTextarea
+                    value={block.content}
+                    onChange={(content) => updateBlock(block.id, { content })}
+                    placeholder="Chapter or Section Title"
+                    ariaLabel="Heading 1"
+                    className="text-xl sm:text-2xl font-bold text-slate-950 leading-snug tracking-tight mt-2"
+                  />
+                )}
+
+                {block.type === 'heading2' && (
+                  <AutoTextarea
+                    value={block.content}
+                    onChange={(content) => updateBlock(block.id, { content })}
+                    placeholder="Section Heading"
+                    ariaLabel="Heading 2"
+                    className="text-lg sm:text-xl font-semibold text-slate-900 leading-snug mt-1"
+                  />
+                )}
+
+                {block.type === 'heading3' && (
+                  <AutoTextarea
+                    value={block.content}
+                    onChange={(content) => updateBlock(block.id, { content })}
+                    placeholder="Subsection Heading"
+                    ariaLabel="Heading 3"
+                    className="text-base sm:text-lg font-semibold text-slate-800 leading-snug"
+                  />
+                )}
+
+                {block.type === 'paragraph' && (
+                  <AutoTextarea
+                    value={block.content}
+                    onChange={(content) => updateBlock(block.id, { content })}
+                    placeholder="Write or edit paragraph text..."
+                    ariaLabel="Paragraph"
+                    className="text-[16px] sm:text-[17px] text-slate-800 leading-[1.72]"
+                  />
+                )}
+
+                {block.type === 'blockquote' && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg px-5 py-3.5 my-1">
+                    <AutoTextarea
+                      value={block.content}
+                      onChange={(content) => updateBlock(block.id, { content })}
+                      placeholder="Quotation or excerpt..."
+                      ariaLabel="Blockquote"
+                      className="text-[15px] sm:text-[16px] italic text-slate-700 leading-relaxed"
+                    />
+                  </div>
+                )}
+
+                {(block.type === 'list' || block.type === 'orderedList') && (
+                  <div className="space-y-1.5 pl-1">
+                    {(block.items ?? ['']).map((item, itemIdx) => (
+                      <div key={itemIdx} className="flex items-start gap-2.5">
+                        <span className="text-sm text-slate-500 pt-1 select-none shrink-0 tabular-nums w-5 text-right">
+                          {block.type === 'orderedList' ? `${itemIdx + 1}.` : '•'}
+                        </span>
+                        <AutoTextarea
+                          value={item}
+                          onChange={(val) => {
+                            const nextItems = [...(block.items ?? [])];
+                            nextItems[itemIdx] = val;
+                            updateBlock(block.id, { items: nextItems });
+                          }}
+                          placeholder="List item"
+                          ariaLabel={`List item ${itemIdx + 1}`}
+                          className="text-[15.5px] sm:text-[16.5px] text-slate-800 leading-[1.65]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextItems = (block.items ?? []).filter(
+                              (_, i) => i !== itemIdx
+                            );
+                            updateBlock(block.id, {
+                              items: nextItems.length > 0 ? nextItems : [''],
+                            });
+                          }}
+                          className="no-print opacity-0 group-hover:opacity-100 text-slate-300 hover:text-red-500 p-1"
+                          aria-label="Remove list item"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateBlock(block.id, { items: [...(block.items ?? []), ''] })
+                      }
+                      className="no-print opacity-0 group-hover:opacity-100 text-xs font-sans font-medium text-blue-700 hover:text-blue-800 pl-7 pt-0.5"
+                    >
+                      + Add item
+                    </button>
+                  </div>
+                )}
+
+                {block.type === 'table' && (
+                  <div className="my-2 font-sans">
+                    {block.caption && (
+                      <input
+                        type="text"
+                        value={block.caption}
+                        onChange={(e) => updateBlock(block.id, { caption: e.target.value })}
+                        className="w-full text-xs font-semibold text-slate-700 mb-2 bg-transparent border-0 outline-none p-0"
+                        aria-label="Table caption"
+                      />
+                    )}
+                    <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                      <table className="w-full border-collapse text-sm">
+                        <thead>
+                          <tr className="bg-slate-50 border-b border-slate-200">
+                            {(block.headers ?? []).map((header, colIdx) => (
+                              <th
+                                key={colIdx}
+                                className="border-r last:border-r-0 border-slate-200 px-3 py-2 text-left font-semibold text-slate-900"
+                              >
+                                <input
+                                  type="text"
+                                  value={header}
+                                  onChange={(e) => {
+                                    const nextHeaders = [...(block.headers ?? [])];
+                                    nextHeaders[colIdx] = e.target.value;
+                                    updateBlock(block.id, { headers: nextHeaders });
+                                  }}
+                                  className="w-full bg-transparent border-0 outline-none p-0 font-semibold text-slate-900"
+                                  aria-label={`Column ${colIdx + 1} header`}
+                                />
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(block.rows ?? []).map((row, rowIdx) => (
+                            <tr
+                              key={rowIdx}
+                              className="border-b last:border-b-0 border-slate-200 hover:bg-slate-50/50"
+                            >
+                              {(block.headers ?? []).map((_, colIdx) => (
+                                <td
+                                  key={colIdx}
+                                  className="border-r last:border-r-0 border-slate-200 px-3 py-2 text-slate-800 tabular-nums"
+                                >
+                                  <input
+                                    type="text"
+                                    value={row[colIdx] ?? ''}
+                                    onChange={(e) => {
+                                      const nextRows = (block.rows ?? []).map((r, rIdx) => {
+                                        if (rIdx !== rowIdx) return r;
+                                        const copy = [...r];
+                                        copy[colIdx] = e.target.value;
+                                        return copy;
+                                      });
+                                      updateBlock(block.id, { rows: nextRows });
+                                    }}
+                                    className="w-full bg-transparent border-0 outline-none p-0 text-slate-800 tabular-nums"
+                                    aria-label={`Row ${rowIdx + 1} Column ${colIdx + 1}`}
+                                  />
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="no-print flex items-center gap-3 mt-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const colCount = (block.headers ?? []).length || 2;
+                          updateBlock(block.id, {
+                            rows: [...(block.rows ?? []), Array(colCount).fill('')],
+                          });
+                        }}
+                        className="text-xs font-medium text-blue-700 hover:text-blue-800"
+                      >
+                        + Add Row
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextHeaders = [
+                            ...(block.headers ?? []),
+                            `Column ${(block.headers?.length ?? 0) + 1}`,
+                          ];
+                          const nextRows = (block.rows ?? []).map((r) => [...r, '']);
+                          updateBlock(block.id, { headers: nextHeaders, rows: nextRows });
+                        }}
+                        className="text-xs font-medium text-blue-700 hover:text-blue-800"
+                      >
+                        + Add Column
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {block.type === 'code' && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 font-mono">
+                    <AutoTextarea
+                      value={block.content}
+                      onChange={(content) => updateBlock(block.id, { content })}
+                      placeholder="Code or structured formula..."
+                      ariaLabel="Code block"
+                      className="text-xs sm:text-sm text-slate-800 leading-relaxed font-mono"
+                    />
+                  </div>
+                )}
+
+                {block.type === 'footnote' && (
+                  <div className="border-t border-slate-200 pt-2 mt-2">
+                    <AutoTextarea
+                      value={block.content}
+                      onChange={(content) => updateBlock(block.id, { content })}
+                      placeholder="Footnote or citation..."
+                      ariaLabel="Footnote"
+                      className="text-xs sm:text-sm text-slate-600 leading-relaxed"
+                    />
+                  </div>
+                )}
+
+                {block.type === 'divider' && (
+                  <div className="py-2">
+                    <hr className="border-slate-200" />
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Add Block at End */}
+      <div className="no-print mt-8 pt-6 border-t border-slate-100 flex items-center justify-between font-sans">
+        <button
+          type="button"
+          onClick={() => insertBlockAfter(document.blocks.length - 1)}
+          className="text-xs font-medium text-slate-600 hover:text-slate-900 flex items-center gap-1.5 transition-colors"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          Add Paragraph Block
+        </button>
+        <span className="text-xs text-slate-400 tabular-nums">
+          {stats.blocks} blocks · {stats.chars.toLocaleString()} characters
+        </span>
+      </div>
+    </div>
+  );
+};
